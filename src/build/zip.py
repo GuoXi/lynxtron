@@ -17,8 +17,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../build'))
 import action_helpers
 
 # Debugger support and symbols are distributed separately from the runtime.
+# The app embeds the Node snapshot, including the base V8 snapshot, so omit
+# snapshot_blob.bin from the distribution while keeping it for build tools.
 EXTENSIONS_TO_SKIP = ('.pdb', '.debug', '.dsym')
-FILE_NAMES_TO_SKIP = {'dbgcore.dll', 'dbghelp.dll', 'msdia140.dll'}
+FILE_NAMES_TO_SKIP = {
+    'dbgcore.dll',
+    'dbghelp.dll',
+    'msdia140.dll',
+    'snapshot_blob.bin',
+}
 # ANGLE test data and generated metadata are not runtime resources.
 PATHS_TO_SKIP = {'angledata', 'debug', 'gen/angle/angle_commit.h'}
 ANGLE_TEST_PREFIXES = ('libvkicd_mock_', 'vkicd_mock_')
@@ -38,6 +45,7 @@ MACOS_ZIP_EXCLUDES = (
     '*/libVkICD_mock_*',
     'VkICD_mock_*',
     '*/VkICD_mock_*',
+    'snapshot_blob.bin',
 )
 
 

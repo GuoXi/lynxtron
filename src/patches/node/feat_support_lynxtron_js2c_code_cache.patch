@@ -1,0 +1,70 @@
+From 15d96d7902c17750f7195d8627fddd85e589fad2 Mon Sep 17 00:00:00 2001
+From: Guo Xi <5876989+GuoXi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 00:18:03 +0800
+Subject: [PATCH] Allow supplementing builtin code cache and share snapshot GC
+ delay
+
+Share node_snapshot_gc_memory_reducer_start_delay_ms from node.gni so
+Lynxtron's js2c code-cache generator uses the same V8 flag as
+node_mksnapshot, and allow BuiltinLoader::RefreshCodeCache to supplement
+or replace entries restored from the embedded Node snapshot.
+Patch-Dir: ../../src/patches/node
+Patch-Filename: feat_support_lynxtron_js2c_code_cache.patch
+---
+ node.gni             | 4 ++++
+ src/node_builtins.cc | 9 ++++-----
+ unofficial.gni       | 2 +-
+ 3 files changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/node.gni b/node.gni
+index b88faa5134a..0a875cf9353 100644
+--- a/node.gni
++++ b/node.gni
+@@ -35,6 +35,10 @@ declare_args() {
+ 
+ import("$node_v8_path/gni/snapshot_toolchain.gni")
+ 
++# Gin's default kV8MemoryReducerStartDelay is 30 seconds. Both the Node
++# snapshot and Lynxtron's js2c code cache must use the runtime flag value.
++node_snapshot_gc_memory_reducer_start_delay_ms = 30000
++
+ # Supported native targets plus macOS arm64 -> x64 (Rosetta) and Windows
+ # x64 -> x86 cross-architecture builds. Linux x64 -> arm64 is intentionally
+ # disabled for now because node_mksnapshot serializes host open(2) flags.
+diff --git a/src/node_builtins.cc b/src/node_builtins.cc
+index da55d123ca5..0134bc5acac 100644
+--- a/src/node_builtins.cc
++++ b/src/node_builtins.cc
+@@ -575,12 +575,11 @@ bool BuiltinLoader::CompileAllBuiltinsAndCopyCodeCache(
+ 
+ void BuiltinLoader::RefreshCodeCache(const std::vector<CodeCacheInfo>& in) {
+   RwLock::ScopedLock lock(code_cache_->mutex);
+-  code_cache_->map.reserve(in.size());
+-  DCHECK(code_cache_->map.empty());
++  // Lynxtron's js2c cache can supplement or replace entries restored from
++  // the embedded Node snapshot after the Environment has been created.
++  code_cache_->map.reserve(code_cache_->map.size() + in.size());
+   for (auto const& item : in) {
+-    auto result = code_cache_->map.emplace(item.id, item.data);
+-    USE(result.second);
+-    DCHECK(result.second);
++    code_cache_->map.insert_or_assign(item.id, item.data);
+   }
+   code_cache_->has_code_cache = true;
+ }
+diff --git a/unofficial.gni b/unofficial.gni
+index 419a859d93f..ac0d7730d8d 100644
+--- a/unofficial.gni
++++ b/unofficial.gni
+@@ -326,7 +326,7 @@ template("node_gn_build") {
+           "./" + rebase_path(mksnapshot_dir + "/node_mksnapshot",
+                              root_build_dir),
+           # Match Chromium Gin's browser-process V8 flag for reusable code cache.
+-          "--gc-memory-reducer-start-delay-ms=30000",
++          "--gc-memory-reducer-start-delay-ms=$node_snapshot_gc_memory_reducer_start_delay_ms",
+           rebase_path("$target_gen_dir/node_snapshot.cc", root_build_dir),
+ 
+           # Chromium's V8 has external startup data, so node_mksnapshot must
+-- 
+2.56.1
+

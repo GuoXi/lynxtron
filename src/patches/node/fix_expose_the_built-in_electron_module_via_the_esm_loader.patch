@@ -5,6 +5,18 @@ Subject: fix: expose the built-in lynxtron module via the ESM loader
 
 This allows usage of `import { app } from 'electron'` and `import('electron')` natively in the browser + non-sandboxed renderer
 
+diff --git a/lib/internal/modules/customization_hooks.js b/lib/internal/modules/customization_hooks.js
+index dca15c7b693ae16cd15dfd1af042008a1557a137..07dfbaa5d6e5f978c5c5502aa2ba088ce84a4069 100644
+--- a/lib/internal/modules/customization_hooks.js
++++ b/lib/internal/modules/customization_hooks.js
+@@ -286,6 +286,7 @@ function validateSourceStrict(url, context, result) {
+   // the builtins even though the default load step only provides null as source,
+   // and any source content for builtins provided by the user hooks are ignored.
+   if (!StringPrototypeStartsWith(url, 'node:') &&
++    !StringPrototypeStartsWith(url, 'lynxtron:') &&
+     typeof result.source !== 'string' &&
+       !isAnyArrayBuffer(source) &&
+       !isArrayBufferView(source) &&
 diff --git a/lib/internal/modules/esm/get_format.js b/lib/internal/modules/esm/get_format.js
 index 9519f947b8dfdc69808839948c9cb8434a0acf0e..76bfa619bb898561ac01ada5a66b48462cec5b25 100644
 --- a/lib/internal/modules/esm/get_format.js
@@ -18,10 +30,10 @@ index 9519f947b8dfdc69808839948c9cb8434a0acf0e..76bfa619bb898561ac01ada5a66b4846
  
  /**
 diff --git a/lib/internal/modules/esm/load.js b/lib/internal/modules/esm/load.js
-index e718d7b3e7c11addc78cf7af33c93f63a9cb247b..6e730bd9152af8180fb1f9566f20bad46675e02d 100644
+index f372eef1613550d29b09d95920e2f5e51c7ca39b..ce99e39dbbbb9ec3f85f790c9785b6ec4f5d4359 100644
 --- a/lib/internal/modules/esm/load.js
 +++ b/lib/internal/modules/esm/load.js
-@@ -81,7 +81,7 @@ function defaultLoad(url, context = kEmptyObject) {
+@@ -85,7 +85,7 @@ function defaultLoad(url, context = kEmptyObject) {
  
    throwIfUnsupportedURLScheme(urlInstance);
  
@@ -29,8 +41,8 @@ index e718d7b3e7c11addc78cf7af33c93f63a9cb247b..6e730bd9152af8180fb1f9566f20bad4
 +  if (urlInstance.protocol === 'node:' || format === 'lynxtron') {
      source = null;
      format ??= 'builtin';
-   } else if (format !== 'commonjs' || defaultType === 'module') {
-@@ -94,7 +94,7 @@ function defaultLoad(url, context = kEmptyObject) {
+   } else if (format === 'addon') {
+@@ -101,7 +101,7 @@ function defaultLoad(url, context = kEmptyObject) {
        // Now that we have the source for the module, run `defaultGetFormat` to detect its format.
        format = defaultGetFormat(urlInstance, context);
  
@@ -39,16 +51,16 @@ index e718d7b3e7c11addc78cf7af33c93f63a9cb247b..6e730bd9152af8180fb1f9566f20bad4
          // For backward compatibility reasons, we need to discard the source in
          // order for the CJS loader to re-fetch it.
          source = null;
-@@ -142,7 +142,7 @@ function defaultLoadSync(url, context = kEmptyObject) {
- 
+@@ -150,7 +150,7 @@ function defaultLoadSync(url, context = kEmptyObject) {
    throwIfUnsupportedURLScheme(urlInstance, false);
  
+   let shouldBeReloadedByCJSLoader = false;
 -  if (urlInstance.protocol === 'node:') {
 +  if (urlInstance.protocol === 'node:' || format === 'lynxtron') {
      source = null;
-   } else if (source == null) {
-     ({ responseURL, source } = getSourceSync(urlInstance, context));
-@@ -175,12 +175,13 @@ function throwIfUnsupportedURLScheme(parsed) {
+     format ??= 'builtin';
+   } else if (format === 'addon') {
+@@ -194,12 +194,13 @@ function throwIfUnsupportedURLScheme(parsed) {
      protocol !== 'file:' &&
      protocol !== 'data:' &&
      protocol !== 'node:' &&
@@ -64,23 +76,23 @@ index e718d7b3e7c11addc78cf7af33c93f63a9cb247b..6e730bd9152af8180fb1f9566f20bad4
    }
  }
 diff --git a/lib/internal/modules/esm/loader.js b/lib/internal/modules/esm/loader.js
-index 8d98d50395cf7fbbaf9ae30387727bff5c6cd550..85fdc01dad6b52d3864cd70b01041a8bf4ae3155 100644
+index 1f2e7eeb4b6a16beeddc84b90aa29fbc0e640a73..7e221a8824fe82ff216423b26df25b1061ba78f8 100644
 --- a/lib/internal/modules/esm/loader.js
 +++ b/lib/internal/modules/esm/loader.js
-@@ -494,7 +494,7 @@ class ModuleLoader {
+@@ -517,7 +517,7 @@ class ModuleLoader {
      }
  
      const cjsModule = wrap[imported_cjs_symbol];
 -    if (cjsModule) {
-+    if (cjsModule && finalFormat !== 'lynxtron') {
-       assert(finalFormat === 'commonjs-sync');
++    if (cjsModule && translatorKey !== 'lynxtron') {
+       assert(translatorKey === 'commonjs-sync');
        // Check if the ESM initiating import CJS is being required by the same CJS module.
        if (cjsModule?.[kIsExecuting]) {
 diff --git a/lib/internal/modules/esm/resolve.js b/lib/internal/modules/esm/resolve.js
-index 859b6bfedac4bbee2df054f9ebca7cbaaed45f18..f57c50e8e8302c4bcc59bb64efe3e1215a409346 100644
+index 8c917ad60eb8a55451bbdab4bc870c53f14a31c0..feba5beeadde51dd5b23a37e61ad3c6d8c6acabb 100644
 --- a/lib/internal/modules/esm/resolve.js
 +++ b/lib/internal/modules/esm/resolve.js
-@@ -750,6 +750,9 @@ function packageImportsResolve(name, base, conditions) {
+@@ -755,6 +755,9 @@ function packageImportsResolve(name, base, conditions) {
    throw importNotDefined(name, packageJSONUrl, base);
  }
  
@@ -90,7 +102,7 @@ index 859b6bfedac4bbee2df054f9ebca7cbaaed45f18..f57c50e8e8302c4bcc59bb64efe3e121
  
  /**
   * Resolves a package specifier to a URL.
-@@ -764,6 +767,11 @@ function packageResolve(specifier, base, conditions) {
+@@ -769,6 +772,11 @@ function packageResolve(specifier, base, conditions) {
      return new URL('node:' + specifier);
    }
  
@@ -103,19 +115,19 @@ index 859b6bfedac4bbee2df054f9ebca7cbaaed45f18..f57c50e8e8302c4bcc59bb64efe3e121
  
    const packageConfig = packageJsonReader.read(packageJSONPath, { __proto__: null, specifier, base, isESM: true });
 diff --git a/lib/internal/modules/esm/translators.js b/lib/internal/modules/esm/translators.js
-index 3a69558d7a3dba5bfcb7d3c13299f698fe6c18a1..1a45cc73fb737f8578878dbff26d4f6d66251cf1 100644
+index 8ffe61ce7a0c03e63b8b20e69dee5fb2bdebef46..0479d82153119a92c7ef87cdbb2f4f449218a5bc 100644
 --- a/lib/internal/modules/esm/translators.js
 +++ b/lib/internal/modules/esm/translators.js
-@@ -188,7 +188,7 @@ function createCJSModuleWrap(url, source, isMain, format, loadCJS = loadCJSModul
+@@ -221,7 +221,7 @@ function createCJSModuleWrap(url, translateContext, parentURL, loadCJS = loadCJS
  
-   const { exportNames, module } = cjsPreparseModuleExports(filename, source, isMain, format);
+   const { exportNames, module } = cjsPreparseModuleExports(filename, source, sourceFormat);
    cjsCache.set(url, module);
 -  const namesWithDefault = exportNames.has('default') ?
 +  const namesWithDefault = filename === 'lynxtron' ? ['default', ...Object.keys(module.exports)] : exportNames.has('default') ?
      [...exportNames] : ['default', ...exportNames];
  
    if (isMain) {
-@@ -210,8 +210,8 @@ function createCJSModuleWrap(url, source, isMain, format, loadCJS = loadCJSModul
+@@ -243,8 +243,8 @@ function createCJSModuleWrap(url, translateContext, parentURL, loadCJS = loadCJS
        ({ exports } = module);
      }
      for (const exportName of exportNames) {
@@ -126,22 +138,22 @@ index 3a69558d7a3dba5bfcb7d3c13299f698fe6c18a1..1a45cc73fb737f8578878dbff26d4f6d
          continue;
        }
        // We might trigger a getter -> dont fail.
-@@ -245,6 +245,10 @@ translators.set('require-commonjs', (url, source, isMain) => {
-   return createCJSModuleWrap(url, source, isMain, 'commonjs');
+@@ -319,6 +319,10 @@ translators.set('require-commonjs', (url, translateContext, parentURL) => {
+   return createCJSModuleWrap(url, translateContext, parentURL);
  });
  
-+translators.set('lynxtron', () => {
-+  return createCJSModuleWrap('lynxtron', '');
++translators.set('lynxtron', (url, translateContext, parentURL) => {
++  return createCJSModuleWrap('lynxtron', { source: '' }, parentURL ?? 'lynxtron');
 +});
 +
  // Handle CommonJS modules referenced by `require` calls.
  // This translator function must be sync, as `require` is sync.
- translators.set('require-commonjs-typescript', (url, source, isMain) => {
+ translators.set('require-commonjs-typescript', (url, translateContext, parentURL) => {
 diff --git a/lib/internal/url.js b/lib/internal/url.js
-index b6057ae6656e03d98ea40c018369419749409c6d..cc7043b74b48827cdee78cd12052cc13bc0af5dd 100644
+index 62e240a8a0488c826339b92eb62e78162e0a32b8..60dc11cec728b1ccdc2e8afad19e966af41411df 100644
 --- a/lib/internal/url.js
 +++ b/lib/internal/url.js
-@@ -1604,6 +1604,8 @@ function fileURLToPath(path, options = kEmptyObject) {
+@@ -1603,6 +1603,8 @@ function fileURLToPath(path, options = kEmptyObject) {
      path = new URL(path);
    else if (!isURL(path))
      throw new ERR_INVALID_ARG_TYPE('path', ['string', 'URL'], path);

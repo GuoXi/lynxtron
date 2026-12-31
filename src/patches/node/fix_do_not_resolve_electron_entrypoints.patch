@@ -6,19 +6,19 @@ Subject: fix: do not resolve lynxtron entrypoints
 This wastes fs cycles and can result in strange behavior if this path actually exists on disk
 
 diff --git a/lib/internal/modules/esm/translators.js b/lib/internal/modules/esm/translators.js
-index d1b1e5b8baffaebf301689f37ae48acf4df0ea05..3ca42aa429cc3120f0c2e2427fc340fd50ff115e 100644
+index 0479d82153119a92c7ef87cdbb2f4f449218a5bc..da64056448405c6d5efc4ddc628d4c60b4d40736 100644
 --- a/lib/internal/modules/esm/translators.js
 +++ b/lib/internal/modules/esm/translators.js
-@@ -293,6 +293,9 @@ function cjsPreparseModuleExports(filename, source, isMain, format) {
-   if (module && module[kModuleExportNames] !== undefined) {
+@@ -403,6 +403,9 @@ function cjsPreparseModuleExports(filename, source, format) {
+   if (module[kModuleExportNames] !== undefined) {
      return { module, exportNames: module[kModuleExportNames] };
    }
 +  if (filename === 'lynxtron') {
 +    return { module, exportNames: new SafeSet(['default', ...Object.keys(module.exports)]) };
 +  }
-   const loaded = Boolean(module);
-   if (!loaded) {
-     module = new CJSModule(filename);
+ 
+   if (source === undefined) {
+     ({ source } = loadSourceForCJSWithHooks(module, filename, format));
 diff --git a/lib/internal/modules/run_main.js b/lib/internal/modules/run_main.js
 index 02ba43adc2c8e92a78942bbb04023a16f5870ee9..e9d5f768baad4ead696e978a5a54930d3e8b040a 100644
 --- a/lib/internal/modules/run_main.js

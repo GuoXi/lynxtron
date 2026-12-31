@@ -52,13 +52,11 @@ for header in node_core_headers:
 
 # 4. Copy config.gypi
 print("\nStep 4: Copying config.gypi...")
-# Try looking under out/Release/gen/node_headers
-gen_config = project_root / "out" / "Release" / "gen" / "node_headers" / "include" / "node" / "config.gypi"
-if gen_config.exists():
-    shutil.copy2(gen_config, target_dir / "config.gypi")
-    print("  Copied: config.gypi from gen/node_headers")
-else:
-    print("  Warning: config.gypi not found")
+gen_config = project_root / "out" / "Release" / "gen" / "third_party" / "node" / "config.gypi"
+if not gen_config.exists():
+    raise FileNotFoundError(f"config.gypi not found at {gen_config}; build libnode first")
+shutil.copy2(gen_config, target_dir / "config.gypi")
+print("  Copied: config.gypi from gen/third_party/node")
 
 # 5. Copy V8 headers
 print("\nStep 5: Copying V8 headers...")

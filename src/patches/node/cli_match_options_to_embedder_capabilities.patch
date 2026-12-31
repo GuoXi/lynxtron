@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lynxtron Authors <scripts@lynxtron>
+Date: Thu, 31 Dec 2026 23:00:00 +0800
+Subject: cli: match options to the embedded V8 and crypto backend
+
+Remove the obsolete V8 heap flag and gate secure heap options on
+backend support. Keep documentation and CLI tests in sync.
+
+diff --git a/doc/api/cli.md b/doc/api/cli.md
+index ce4aa160ff1bea72598627fb00893eebd5e15f83..9e4f370b9ca9236f18d7d3962b9009cbe316da9a 100644
+--- a/doc/api/cli.md
++++ b/doc/api/cli.md
+@@ -2391,7 +2391,8 @@ will disable the secure heap.
+ 
+ The secure heap is disabled by default.
+ 
+-The secure heap is not available on Windows.
++The secure heap options are available on non-Windows OpenSSL builds with the
++V8 sandbox disabled. BoringSSL builds do not support these options.
+ 
+ See [`CRYPTO_secure_malloc_init`][] for more details.
+ 
+@@ -3494,7 +3495,6 @@ V8 options that are allowed are:
+ * `--disallow-code-generation-from-strings`
+ * `--enable-etw-stack-walking`
+ * `--expose-gc`
+-* `--huge-max-old-generation-size`
+ * `--interpreted-frames-native-stack`
+ * `--jitless`
+ * `--max-old-space-size`
+@@ -3846,8 +3846,6 @@ documented here:
+ 
+ ### `--harmony-shadow-realm`
+ 
+-### `--huge-max-old-generation-size`
+-
+ ### `--interpreted-frames-native-stack`
+ 
+ ### `--jitless`
+diff --git a/doc/node.1 b/doc/node.1
+index 7a3c09a40fca9458f83be1e7d8eec930b7d2d263..ad6a91b8daaaa4af3434518b4a458650e5dbb91f 100644
+--- a/doc/node.1
++++ b/doc/node.1
+@@ -462,6 +462,8 @@ stack in conjunction with native stack and other runtime environment data.
+ .It Fl -secure-heap Ns = Ns Ar n
+ Specify the size of the OpenSSL secure heap. Any value less than 2 disables
+ the secure heap. The default is 0. The value must be a power of two.
++The secure heap options require a non-Windows OpenSSL build with the V8
++sandbox disabled. BoringSSL builds do not support these options.
+ .
+ .It Fl -secure-heap-min Ns = Ns Ar n
+ Specify the minimum allocation from the OpenSSL secure heap. The default is 2. The value must be a power of two.
+diff --git a/src/node_options.cc b/src/node_options.cc
+index 7c10843b6e242ffa68cb937578036f2e5798333f..8990ec989889727ad799bf91e3ccc43f85d6a21e 100644
+--- a/src/node_options.cc
++++ b/src/node_options.cc
+@@ -82,6 +82,8 @@ void PerProcessOptions::CheckOptions(std::vector<std::string>* errors,
+                       "used, not both");
+   }
+ 
++#if !defined(OPENSSL_IS_BORINGSSL) && !defined(V8_ENABLE_SANDBOX) && \
++    !defined(_WIN32)
+   // Any value less than 2 disables use of the secure heap.
+   if (secure_heap >= 2) {
+     if ((secure_heap & (secure_heap - 1)) != 0)
+@@ -95,6 +97,7 @@ void PerProcessOptions::CheckOptions(std::vector<std::string>* errors,
+     if ((secure_heap_min & (secure_heap_min - 1)) != 0)
+       errors->push_back("--secure-heap-min must be a power of 2");
+   }
++#endif
+ #endif  // HAVE_OPENSSL
+ 
+   if (use_largepages != "off" &&
+@@ -1056,11 +1059,6 @@ PerIsolateOptionsParser::PerIsolateOptionsParser(
+             "disallow eval and friends",
+             V8Option{},
+             kAllowedInEnvvar);
+-  AddOption("--huge-max-old-generation-size",
+-            "increase default maximum heap size on machines with 16GB memory "
+-            "or more",
+-            V8Option{},
+-            kAllowedInEnvvar);
+   AddOption("--jitless",
+             "disable runtime allocation of executable memory",
+             V8Option{},
+@@ -1248,6 +1246,8 @@ PerProcessOptionsParser::PerProcessOptionsParser(
+             "force FIPS crypto (cannot be disabled)",
+             &PerProcessOptions::force_fips_crypto,
+             kAllowedInEnvvar);
++#if !defined(OPENSSL_IS_BORINGSSL) && !defined(V8_ENABLE_SANDBOX) && \
++    !defined(_WIN32)
+   AddOption("--secure-heap",
+             "total size of the OpenSSL secure heap",
+             &PerProcessOptions::secure_heap,
+@@ -1256,6 +1256,7 @@ PerProcessOptionsParser::PerProcessOptionsParser(
+             "minimum allocation size from the OpenSSL secure heap",
+             &PerProcessOptions::secure_heap_min,
+             kAllowedInEnvvar);
++#endif
+ #endif  // HAVE_OPENSSL
+ #if OPENSSL_VERSION_MAJOR >= 3
+   AddOption("--openssl-legacy-provider",
+diff --git a/test/parallel/test-cli-node-options.js b/test/parallel/test-cli-node-options.js
+index c5d74f40e7894980b45713c77cc36f836be73528..53bca572c3405c0357f868aae71fc2c82d973c04 100644
+--- a/test/parallel/test-cli-node-options.js
++++ b/test/parallel/test-cli-node-options.js
+@@ -76,7 +76,6 @@ if (common.hasCrypto) {
+ expect('--abort_on-uncaught_exception', 'B\n');
+ expect('--disallow-code-generation-from-strings', 'B\n');
+ expect('--expose-gc', 'B\n');
+-expect('--huge-max-old-generation-size', 'B\n');
+ expect('--jitless', 'B\n');
+ expect('--max-old-space-size=0', 'B\n');
+ expect('--max-semi-space-size=0', 'B\n');
+diff --git a/test/parallel/test-crypto-secure-heap.js b/test/parallel/test-crypto-secure-heap.js
+index c20b01a91a984007ac642ac621bed29c77f5aeee..d6e7dbddd8f5976ad16cd7a39d1893280e12a25a 100644
+--- a/test/parallel/test-crypto-secure-heap.js
++++ b/test/parallel/test-crypto-secure-heap.js
+@@ -5,8 +5,8 @@ if (!common.hasCrypto) {
+   common.skip('missing crypto');
+ }
+ 
+-if (common.isWindows) {
+-  common.skip('Not supported on Windows');
++if (!process.allowedNodeEnvironmentFlags.has('--secure-heap')) {
++  common.skip('OpenSSL secure heap unavailable in this build');
+ }
+ 
+ if (common.isASan) {
+diff --git a/test/parallel/test-process-env-allowed-flags-are-documented.js b/test/parallel/test-process-env-allowed-flags-are-documented.js
+index c70e073bab888c349e8f5c691f5679a3796c896c..885239687cd94158067640aed84da9e20745a2c7 100644
+--- a/test/parallel/test-process-env-allowed-flags-are-documented.js
++++ b/test/parallel/test-process-env-allowed-flags-are-documented.js
+@@ -77,7 +77,7 @@ const conditionalOpts = [
+     include: process.features.inspector,
+     filter: (opt) => opt.startsWith('--inspect') || opt === '--debug-port'
+   }, {
+-    include: !isV8Sandboxed,
++    include: !isV8Sandboxed && !common.isWindows && !process.features.openssl_is_boringssl,
+     filter: (opt) => ['--secure-heap', '--secure-heap-min'].includes(opt)
+   },
+ ];

@@ -1,0 +1,332 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lynxtron Authors <scripts@lynxtron>
+Date: Thu, 31 Dec 2026 23:27:39 +0800
+Subject: module: limit package lookups started in application resources
+
+Respect the embedder resource directory in both package-scope and
+node_modules ancestor searches. Preserve regular resolution outside it.
+
+diff --git a/lib/internal/modules/package_json_reader.js b/lib/internal/modules/package_json_reader.js
+index 0f9442ea7ad74608ece15882d8e8eb3bec30e279..535f7ea5307532dd59142304a8fdb01b4938fc83 100644
+--- a/lib/internal/modules/package_json_reader.js
++++ b/lib/internal/modules/package_json_reader.js
+@@ -10,6 +10,9 @@ const {
+   StringPrototypeIndexOf,
+   StringPrototypeLastIndexOf,
+   StringPrototypeSlice,
++  StringPrototypeSplit,
++  StringPrototypeStartsWith,
++  StringPrototypeToLowerCase,
+ } = primordials;
+ const {
+   fileURLToPath,
+@@ -130,17 +133,71 @@ function read(jsonPath, { base, specifier, isESM } = kEmptyObject) {
+   };
+ }
+ 
++// Limit an ancestor search started inside the embedder's resources directory.
++// The native and JavaScript loaders share the number of directories they may
++// visit, including the resources directory itself.
++function getPackageSearchDepth(checkPath) {
++  const resources = process.resourcesPath;
++  if (typeof resources !== 'string' || !path.isAbsolute(resources) || !path.isAbsolute(checkPath)) return Infinity;
++
++  let from = path.toNamespacedPath(resources);
++  let to = path.toNamespacedPath(checkPath);
++  if (process.platform === 'darwin') {
++    from = StringPrototypeToLowerCase(from);
++    to = StringPrototypeToLowerCase(to);
++  }
++  const relative = path.relative(from, to);
++  if (relative === '..' || StringPrototypeStartsWith(relative, `..${path.sep}`) || path.isAbsolute(relative)) {
++    return Infinity;
++  }
++  // A trailing separator makes the path itself the first candidate directory.
++  const directory = StringPrototypeEndsWith(checkPath, path.sep) ||
++    (path.sep === '\\' && StringPrototypeEndsWith(checkPath, '/'));
++  const components = relative === '' ? 0 : StringPrototypeSplit(relative, path.sep).length;
++  return directory ? components + 1 : components;
++}
++
++function getURLPackageSearch(resolved) {
++  if (!process.resourcesPath) {
++    return { url: resolved, searchDepth: Infinity };
++  }
++  const url = isURL(resolved) ? resolved : new URL(resolved);
++  if (url.protocol !== 'file:') {
++    return { url: resolved, searchDepth: Infinity };
++  }
++  const filePath = fileURLToPath(url);
++  const searchDepth = getPackageSearchDepth(filePath);
++  if (searchDepth === Infinity) {
++    return { url: resolved, searchDepth };
++  }
++  // Collapse duplicate separators so URL ancestor steps match the normalized
++  // path component count.
++  return { url: pathToFileURL(path.normalize(filePath)), searchDepth };
++}
++
++function getNearestParentPackageJSONType(checkPath) {
++  const searchDepth = getPackageSearchDepth(checkPath);
++  if (searchDepth === 0) return undefined;
++  if (searchDepth !== Infinity) checkPath = path.normalize(checkPath);
++  return modulesBinding.getNearestParentPackageJSONType(checkPath, searchDepth);
++}
++
+ /**
+  * Given a file path, walk the filesystem upwards until we find its closest parent
+  * `package.json` file, stopping when:
+  * 1. we find a `package.json` file;
+  * 2. we find a path that we do not have permission to read;
+  * 3. we find a containing `node_modules` directory;
+- * 4. or, we reach the filesystem root
++ * 4. we reach the embedder's resources directory when starting inside it;
++ * 5. or, we reach the filesystem root
+  * @returns {undefined | string}
+  */
+ function findParentPackageJSON(checkPath) {
+   const enabledPermission = permission.isEnabled();
++  let remaining = getPackageSearchDepth(checkPath);
++  if (remaining === 0) return undefined;
++  // Count and traverse the same components, including a trailing separator.
++  if (remaining !== Infinity) checkPath = path.normalize(checkPath);
+ 
+   const rootSeparatorIndex = StringPrototypeIndexOf(checkPath, path.sep);
+   let separatorIndex;
+@@ -164,7 +221,7 @@ function findParentPackageJSON(checkPath) {
+     if (packageJSONExists) {
+       return maybePackageJSONPath;
+     }
+-  } while (separatorIndex > rootSeparatorIndex);
++  } while (--remaining > 0 && separatorIndex > rootSeparatorIndex);
+ 
+   return undefined;
+ }
+@@ -204,8 +261,13 @@ function getNearestParentPackageJSON(checkPath) {
+  * @param {URL | string} resolved - The resolved URL.
+  * @returns {import('typings/internalBinding/modules').PackageConfig} - The package configuration.
+  */
+-function getPackageScopeConfig(resolved) {
+-  const result = modulesBinding.getPackageScopeConfig(`${resolved}`);
++function getPackageScopeConfig(resolved, searchDepth) {
++  let searchURL = resolved;
++  if (searchDepth === undefined) {
++    ({ url: searchURL, searchDepth } = getURLPackageSearch(resolved));
++  }
++  const result = searchDepth === 0 ? path.join(process.resourcesPath, 'package.json') :
++    modulesBinding.getPackageScopeConfig(`${searchURL}`, searchDepth);
+ 
+   if (ArrayIsArray(result)) {
+     const { data, exists, path } = deserializePackageJSON(`${resolved}`, result);
+@@ -233,7 +295,8 @@ function getPackageScopeConfig(resolved) {
+  * @param {URL} url - The URL to get the package type for.
+  */
+ function getPackageType(url) {
+-  const type = modulesBinding.getPackageType(`${url}`);
++  const { url: searchURL, searchDepth } = getURLPackageSearch(url);
++  const type = modulesBinding.getPackageType(`${searchURL}`, searchDepth);
+   return type ?? 'none';
+ }
+ 
+@@ -281,7 +344,8 @@ function getPackageJSONURL(specifier, base) {
+   const { packageName, packageSubpath, isScoped } = parsePackageName(specifier, base);
+ 
+   // ResolveSelf
+-  const packageConfig = getPackageScopeConfig(base);
++  let { url: searchBase, searchDepth: remaining } = getURLPackageSearch(base);
++  const packageConfig = getPackageScopeConfig(searchBase, remaining);
+   if (packageConfig.exists) {
+     if (packageConfig.exports != null && packageConfig.name === packageName) {
+       const packageJSONPath = packageConfig.pjsonPath;
+@@ -289,10 +353,10 @@ function getPackageJSONURL(specifier, base) {
+     }
+   }
+ 
+-  let packageJSONUrl = new URL(`./node_modules/${packageName}/package.json`, base);
++  let packageJSONUrl = new URL(`./node_modules/${packageName}/package.json`, searchBase);
+   let packageJSONPath = fileURLToPath(packageJSONUrl);
+   let lastPath;
+-  do {
++  while (remaining-- > 0 && packageJSONPath.length !== lastPath?.length) {
+     const stat = internalFsBinding.internalModuleStat(
+       StringPrototypeSlice(packageJSONPath, 0, packageJSONPath.length - 13),
+     );
+@@ -309,7 +373,7 @@ function getPackageJSONURL(specifier, base) {
+ 
+     // Package match.
+     return { packageJSONUrl, packageJSONPath, packageSubpath };
+-  } while (packageJSONPath.length !== lastPath.length);
++  }
+ 
+   throw new ERR_MODULE_NOT_FOUND(packageName, fileURLToPath(base), null);
+ }
+@@ -368,6 +432,7 @@ function findPackageJSON(specifier, base = 'data:') {
+ module.exports = {
+   read,
+   getNearestParentPackageJSON,
++  getNearestParentPackageJSONType,
+   getPackageScopeConfig,
+   getPackageType,
+   getPackageJSONURL,
+diff --git a/lib/internal/modules/run_main.js b/lib/internal/modules/run_main.js
+index e9d5f768baad4ead696e978a5a54930d3e8b040a..388ca23f6c2c83f3e3d4e9cffe12c2e1693453e0 100644
+--- a/lib/internal/modules/run_main.js
++++ b/lib/internal/modules/run_main.js
+@@ -6,7 +6,7 @@ const {
+   globalThis,
+ } = primordials;
+ 
+-const { getNearestParentPackageJSONType } = internalBinding('modules');
++const { getNearestParentPackageJSONType } = require('internal/modules/package_json_reader');
+ const { getOptionValue } = require('internal/options');
+ const path = require('path');
+ const { pathToFileURL, URL } = require('internal/url');
+diff --git a/src/node_modules.cc b/src/node_modules.cc
+index 0e820f8623ecf41008a938f16d11bd3206a7b0c1..7b9de0873efad684aab8e770689ae1f8aafe536d 100644
+--- a/src/node_modules.cc
++++ b/src/node_modules.cc
+@@ -1,5 +1,6 @@
+ #include "node_modules.h"
+ #include <cstdio>
++#include <limits>
+ #include "base_object-inl.h"
+ #include "node_errors.h"
+ #include "node_external_reference.h"
+@@ -311,13 +312,19 @@ void BindingData::ReadPackageJSON(const FunctionCallbackInfo<Value>& args) {
+   args.GetReturnValue().Set(package_json->Serialize(realm));
+ }
+ 
++// JavaScript passes Infinity for paths outside the embedder's resources.
++static uint32_t GetPackageSearchDepth(const FunctionCallbackInfo<Value>& args) {
++  return args[1]->IsUint32() ? args[1].As<v8::Uint32>()->Value()
++                             : std::numeric_limits<uint32_t>::max();
++}
++
+ const BindingData::PackageConfig* BindingData::TraverseParent(
+-    Realm* realm, const std::filesystem::path& check_path) {
++    Realm* realm, const std::filesystem::path& check_path, uint32_t remaining) {
+   std::filesystem::path current_path = check_path;
+   auto env = realm->env();
+   const bool is_permissions_enabled = env->permission()->enabled();
+ 
+-  do {
++  while (remaining-- > 0) {
+     current_path = current_path.parent_path();
+ 
+     // We don't need to try "/"
+@@ -348,7 +355,7 @@ const BindingData::PackageConfig* BindingData::TraverseParent(
+     if (package_json != nullptr) {
+       return package_json;
+     }
+-  } while (true);
++  }
+ 
+   return nullptr;
+ }
+@@ -372,7 +379,7 @@ void BindingData::GetNearestParentPackageJSONType(
+     path /= "";
+   }
+ 
+-  auto package_json = TraverseParent(realm, path);
++  auto package_json = TraverseParent(realm, path, GetPackageSearchDepth(args));
+ 
+   if (package_json == nullptr) {
+     return;
+@@ -408,7 +415,8 @@ void BindingData::GetPackageScopeConfig(
+   error_context.is_esm = true;
+ 
+   // TODO(@anonrig): Rewrite this function and avoid calling URL parser.
+-  while (true) {
++  uint32_t remaining = GetPackageSearchDepth(args);
++  while (remaining > 0) {
+     auto pathname = package_json_url->get_pathname();
+     if (pathname.ends_with(node_modules_package_path)) {
+       break;
+@@ -433,6 +441,9 @@ void BindingData::GetPackageScopeConfig(
+       }
+     }
+ 
++    // Keep the last in-scope URL as the missing package.json result.
++    if (--remaining == 0) break;
++
+     auto last_href = std::string(package_json_url->get_href());
+     auto last_pathname = std::string(package_json_url->get_pathname());
+     package_json_url = ada::parse("../package.json", &package_json_url.value());
+diff --git a/src/node_modules.h b/src/node_modules.h
+index ae77f9ec81b358bd356993617cd07671d382e8ca..221b0a9557174d3e1a888502e04cac751d0cb1fa 100644
+--- a/src/node_modules.h
++++ b/src/node_modules.h
+@@ -82,7 +82,7 @@ class BindingData : public SnapshotableObject {
+       std::string_view path,
+       ErrorContext* error_context = nullptr);
+   static const PackageConfig* TraverseParent(
+-      Realm* realm, const std::filesystem::path& check_path);
++      Realm* realm, const std::filesystem::path& check_path, uint32_t remaining);
+ };
+ 
+ }  // namespace modules
+diff --git a/test/parallel/test-module-create-require.js b/test/parallel/test-module-create-require.js
+index 30ebf96652390d911bf8828dba0bec37e9cd3938..e0399682ea35d83daa9b25224d9808186c7c3a8b 100644
+--- a/test/parallel/test-module-create-require.js
++++ b/test/parallel/test-module-create-require.js
+@@ -30,3 +30,43 @@ assert.throws(() => {
+   message: 'The argument \'filename\' must be a file URL object, file URL ' +
+            'string, or absolute path string. Received {}'
+ });
++
++// Equivalent absolute filenames must reach the same package imports at the
++// embedder resource boundary, without inheriting the parent package.
++const fs = require('fs');
++const path = require('path');
++const { findPackageJSON } = require('module');
++const { pathToFileURL } = require('url');
++const tmpdir = require('../common/tmpdir');
++tmpdir.refresh();
++const resources = path.join(tmpdir.path, 'Resources');
++const nested = path.join(resources, 'nested');
++const pkgDir = path.join(resources, 'node_modules', 'demo-pkg');
++fs.mkdirSync(nested, { recursive: true });
++fs.mkdirSync(pkgDir, { recursive: true });
++Object.defineProperty(process, 'resourcesPath', { value: resources, configurable: true });
++const imports = JSON.stringify({ imports: { '#local': './local.cjs' } });
++fs.writeFileSync(path.join(tmpdir.path, 'package.json'), imports);
++fs.writeFileSync(path.join(tmpdir.path, 'local.cjs'), '');
++assert.throws(() => createRequire(path.join(nested, 'entry.cjs')).resolve('#local'),
++              { code: 'MODULE_NOT_FOUND' });
++if (process.platform === 'darwin') {
++  const lowerEntry = path.join(tmpdir.path, 'resources', 'nested', 'entry.cjs');
++  if (fs.existsSync(path.join(tmpdir.path, 'resources'))) {
++    assert.throws(() => createRequire(lowerEntry).resolve('#local'),
++                  { code: 'MODULE_NOT_FOUND' });
++  }
++}
++fs.writeFileSync(path.join(resources, 'package.json'), imports);
++const local = path.join(resources, 'local.cjs');
++fs.writeFileSync(local, '');
++for (const suffix of ['entry.cjs', './entry.cjs', '/entry.cjs']) {
++  assert.strictEqual(createRequire(`${nested}/${suffix}`).resolve('#local'), local);
++}
++const pkgJson = path.join(pkgDir, 'package.json');
++fs.writeFileSync(pkgJson, JSON.stringify({ name: 'demo-pkg', main: 'index.js' }));
++fs.writeFileSync(path.join(pkgDir, 'index.js'), '');
++const dupSlashUrl = new URL(
++  pathToFileURL(path.join(nested, 'entry.cjs')).href.replace('/nested/entry.cjs', '/nested//entry.cjs')
++);
++assert.strictEqual(findPackageJSON('demo-pkg', dupSlashUrl), pkgJson);
+diff --git a/typings/internalBinding/modules.d.ts b/typings/internalBinding/modules.d.ts
+index c5a79ba9c2957ecf9561bcbe880165628faf7321..6693b89347fc0d75c385bca0b48cd097fe97135e 100644
+--- a/typings/internalBinding/modules.d.ts
++++ b/typings/internalBinding/modules.d.ts
+@@ -22,9 +22,9 @@ export type SerializedPackageConfig = [
+ 
+ export interface ModulesBinding {
+   readPackageJSON(path: string): SerializedPackageConfig | undefined;
+-  getNearestParentPackageJSONType(path: string): PackageConfig['type']
+-  getPackageScopeConfig(path: string): SerializedPackageConfig | undefined
+-  getPackageType(path: string): PackageConfig['type'] | undefined
++  getNearestParentPackageJSONType(path: string, searchDepth?: number): PackageType | undefined
++  getPackageScopeConfig(url: string, searchDepth?: number): SerializedPackageConfig | string
++  getPackageType(url: string, searchDepth?: number): PackageType | undefined
+   enableCompileCache(path?: string): { status: number, message?: string, directory?: string }
+   getCompileCacheDir(): string | undefined
+   flushCompileCache(keepDeserializedCache?: boolean): void

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shelley Vohr <shelley.vohr@gmail.com>
+Date: Fri, 18 Oct 2024 17:01:06 +0200
+Subject: fix: remove outdated V8 flags from node.cc
+
+Node 22 passes --no-harmony-import-assertions and
+--experimental-wasm-memory64 at startup. V8 14 has removed both flags.
+
+Refs: https://chromium-review.googlesource.com/c/v8/v8/+/5507047
+      https://chromium-review.googlesource.com/c/v8/v8/+/6249026
+
+diff --git a/src/node.cc b/src/node.cc
+index db0011b429f25cab296ca425564effe87383f506..d517bb806a91db1902e6215cf1a167454af99362 100644
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -814,9 +814,6 @@ static ExitCode ProcessGlobalArgsInternal(std::vector<std::string>* args,
+                 "--no-harmony-import-attributes") == v8_args.end()) {
+     v8_args.emplace_back("--harmony-import-attributes");
+   }
+-  // TODO(nicolo-ribaudo): remove this once V8 doesn't enable it by default
+-  // anymore.
+-  v8_args.emplace_back("--no-harmony-import-assertions");
+ 
+   if (!per_process::cli_options->per_isolate->max_old_space_size_percentage
+            .empty()) {
+@@ -835,7 +832,6 @@ static ExitCode ProcessGlobalArgsInternal(std::vector<std::string>* args,
+ 
+   // Support stable Phase 5 WebAssembly proposals
+   v8_args.emplace_back("--experimental-wasm-imported-strings");
+-  v8_args.emplace_back("--experimental-wasm-memory64");
+   v8_args.emplace_back("--experimental-wasm-exnref");
+ 
+ #ifdef __POSIX__
